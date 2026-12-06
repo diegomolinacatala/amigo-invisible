@@ -1,0 +1,3 @@
+sql/*.local.sql
+node_modules/
+.test/
