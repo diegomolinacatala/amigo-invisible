@@ -9,6 +9,7 @@
   const UNKNOWN = "__unknown__";
   const STORE_CODE = "ai.code";
   const STORE_ME = "ai.me";
+  const ADVANCE_DELAY_MS = 220;
 
   const state = {
     code: null,
@@ -39,9 +40,9 @@
     return el;
   }
 
-  // Title with an italic accent: title("¿A quién te ha tocado, ", "Ibán", "?")
-  function title(level, before, accent, after) {
-    return h(level, null, before, accent ? h("em", null, accent) : null, after || "");
+  // Heading with an italic accent: heading("¿Quién ", "eres", "?")
+  function heading(before, accent, after) {
+    return h("h1", null, before, accent ? h("em", null, accent) : null, after || "");
   }
 
   function storage(key, value) {
@@ -60,7 +61,7 @@
     toastEl.textContent = message;
     toastEl.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 5000);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 6000);
   }
 
   async function rpc(fn, body) {
@@ -73,7 +74,7 @@
     return res.json();
   }
 
-  const NETWORK_ERROR = "No se ha podido conectar. Revisa la conexión y prueba otra vez.";
+  const NETWORK_ERROR = "No hay conexión. Prueba otra vez.";
 
   async function refresh() {
     const data = await rpc("ai_state", { p_code: state.code });
@@ -91,39 +92,54 @@
   }
 
   function scrollTop() {
-    window.scrollTo({ top: 0, behavior: "instant" in window ? "instant" : "auto" });
+    window.scrollTo(0, 0);
   }
 
   // ---------- Shared pieces ----------
 
-  function header(eyebrow, heading, lead) {
-    return [
-      h("p", { class: "eyebrow" }, eyebrow),
-      heading,
-      lead ? h("p", { class: "lead" }, lead) : null,
-    ];
+  function eyebrow() {
+    return h("p", { class: "eyebrow" }, "Amigo invisible 🎁");
+  }
+
+  // Two-step indicator. On step 2 the first step shows who you are and lets you change it.
+  function steps(current) {
+    const first = current === 1
+      ? h("li", { class: "step is-active", "aria-current": "step" }, h("span", { class: "step-num" }, "1"), "Quién eres")
+      : h("li", { class: "step is-done" },
+        h("button", { type: "button", class: "step-change", onclick: changePerson, "aria-label": `Eres ${state.me}. Cambiar` },
+          h("span", { class: "step-num" }, "✓"), `Eres ${state.me}`, h("span", { class: "step-hint" }, "cambiar")));
+    const second = h("li", { class: `step${current === 2 ? " is-active" : ""}`, "aria-current": current === 2 ? "step" : null },
+      h("span", { class: "step-num" }, "2"), "A quién te ha tocado");
+    return h("ol", { class: "steps", "aria-label": "Pasos" }, first, second);
   }
 
   function progress() {
     const total = state.people.length;
     const done = total - missing().length;
     const ratio = total ? done / total : 0;
+    const label = done === 0
+      ? h("span", null, "Aún no ha contestado nadie")
+      : h("span", null, h("strong", null, `${done} de ${total}`), done === 1 ? " ya ha contestado" : " ya han contestado");
     return h("div", { class: "progress" },
       h("div", { class: "progress-track", "aria-hidden": "true" },
         h("div", { class: "progress-fill", style: `transform: scaleX(${ratio})` })),
-      h("span", null, h("strong", null, `${done} de ${total}`), " han contestado"));
+      label);
   }
 
   function missingList() {
     const names = missing();
-    if (!names.length) return null;
+    if (!names.length) return h("p", null, "Ya ha contestado todo el mundo. 🎉");
     return [
-      h("p", null, names.length === 1 ? "Solo falta:" : "Faltan:"),
+      h("p", { class: "panel-label" }, names.length === 1 ? "Solo falta:" : "Faltan:"),
       h("ul", { class: "missing" }, names.map((n) => h("li", null, n))),
     ];
   }
 
-  // mode "who": shows who has answered; mode "pick": disables yourself.
+  function textButton(label, onClick) {
+    return h("button", { type: "button", class: "link-btn", onclick: onClick }, label);
+  }
+
+  // mode "who": marks who has answered; mode "pick": disables yourself.
   function tree(mode, selected, onSelect) {
     const make = (p) => {
       const isSelf = mode === "pick" && p.name === state.me;
@@ -131,29 +147,30 @@
       if (p.role === "root") classes.push("is-root");
       if (p.name === selected) classes.push("is-selected");
       let badge = null;
+      let note = "";
       if (mode === "who" && p.waiting) {
         classes.push("is-waiting");
         badge = h("span", { class: "badge is-wait", "aria-hidden": "true" }, "?");
+        note = ", esperando su resultado";
       } else if (mode === "who" && p.responded) {
         classes.push("is-done");
         badge = h("span", { class: "badge", "aria-hidden": "true" }, "✓");
+        note = ", ya ha contestado";
       }
-      const label = p.name
-        + (mode === "who" && p.waiting ? " (esperando su resultado)" : "")
-        + (mode === "who" && p.responded && !p.waiting ? " (ya ha contestado)" : "")
-        + (isSelf ? " (eres tú)" : "");
+      if (isSelf) note = ", eres tú";
       return h("button", {
         type: "button",
         class: classes.join(" "),
         disabled: isSelf,
         "aria-pressed": p.name === selected ? "true" : "false",
-        "aria-label": label,
+        "aria-label": p.name + note,
         onclick: () => onSelect(p.name),
       }, p.name, badge);
     };
 
     const root = state.people.find((p) => p.role === "root");
-    const branchIds = [...new Set(state.people.filter((p) => p.role !== "root").map((p) => p.branch))].sort((a, b) => a - b);
+    const branchIds = [...new Set(state.people.filter((p) => p.role !== "root").map((p) => p.branch))]
+      .sort((a, b) => a - b);
 
     const branches = branchIds.map((id) => {
       const members = state.people.filter((p) => p.branch === id);
@@ -163,11 +180,10 @@
       return h("div", { class: "branch" },
         h("div", { class: "couple" },
           child ? make(child) : null,
-          partner ? h("span", { class: "ring", "aria-hidden": "true" }, "♥") : null,
+          child && partner ? h("span", { class: "ring", "aria-hidden": "true" }, "♥") : null,
           partner ? make(partner) : null),
         kids.length ? h("div", { class: "kids-line", "aria-hidden": "true" }) : null,
-        kids.length ? h("div", { class: "kids" }, kids.map(make)) : null,
-        child ? h("p", { class: "branch-tag", "aria-hidden": "true" }, `Los de ${child.name}`) : null);
+        kids.length ? h("div", { class: "kids" }, kids.map(make)) : null);
     });
 
     return h("section", { class: "tree", "aria-label": "Árbol de la familia" },
@@ -176,16 +192,16 @@
       h("div", { class: "branches" }, branches));
   }
 
-  function setBar(text, strong, buttonLabel, onClick, berry) {
+  function setBar(label, value, buttonLabel, onClick) {
     bar.replaceChildren(
       h("div", { class: "bar-inner" },
-        h("div", { class: "bar-text" }, text, h("strong", null, strong)),
+        h("div", { class: "bar-text" }, label ? h("span", null, label) : null, h("strong", null, value)),
         h("button", {
           type: "button",
-          class: `btn${berry ? " is-berry" : ""}`,
+          class: "btn is-berry",
           disabled: state.busy,
           onclick: onClick,
-        }, state.busy ? "Un momento…" : buttonLabel)));
+        }, state.busy ? "Guardando…" : buttonLabel)));
     bar.hidden = false;
   }
 
@@ -200,35 +216,51 @@
     app.replaceChildren(...nodes.flat().filter(Boolean));
   }
 
+  function changePerson() {
+    storage(STORE_ME, null);
+    state.me = null;
+    state.pick = null;
+    state.pin = "";
+    scrollTop();
+    showWho();
+  }
+
   // ---------- Screens ----------
 
   function showInvalid() {
     hideBar();
-    render(header(
-      "Amigo invisible",
-      title("h1", "Este link ", "no está completo", "."),
-      "Ábrelo tal cual desde el mensaje del grupo de la familia."));
+    render(
+      eyebrow(),
+      heading("Link ", "incompleto"),
+      h("p", { class: "lead" }, "Ábrelo desde el mensaje del grupo de la familia."));
   }
 
   function showWho() {
+    hideBar();
     state.pick = null;
     state.pin = "";
+    const anyAnswered = state.people.some((p) => p.responded);
     render(
-      header(
-        "Amigo invisible · Navidad 2026",
-        title("h1", "El árbol ", "de la familia"),
-        "Al sorteo se le perdió un correo por el camino. Para arreglarlo sin repetirlo: toca tu nombre y di a quién te ha tocado. Nadie lo verá, ni siquiera Diego, que ha hecho esto."),
+      eyebrow(),
+      steps(1),
+      heading("¿Quién ", "eres", "?"),
+      h("p", { class: "lead" }, "Toca tu nombre."),
+      tree("who", state.me, selectMe),
       progress(),
-      tree("who", state.me, (name) => { state.me = name; showWho(); }),
-      h("div", { class: "legend" },
-        h("span", null, h("span", { class: "badge", "aria-hidden": "true" }, "✓"), "ya ha contestado"),
-        h("span", null, h("span", { class: "badge is-wait", "aria-hidden": "true" }, "?"), "esperando su resultado")));
+      anyAnswered
+        ? h("div", { class: "legend" },
+          h("span", null, h("span", { class: "badge", "aria-hidden": "true" }, "✓"), "ya ha contestado"),
+          h("span", null, h("span", { class: "badge is-wait", "aria-hidden": "true" }, "?"), "no lo sabía"))
+        : null);
+  }
 
-    if (state.me) {
-      setBar("Soy", state.me, "Seguir →", continueAsMe);
-    } else {
-      hideBar();
-    }
+  let advanceTimer;
+  function selectMe(name) {
+    state.me = name;
+    showWho();
+    clearTimeout(advanceTimer);
+    // Short pause so the tap is visibly acknowledged before moving on.
+    advanceTimer = setTimeout(continueAsMe, ADVANCE_DELAY_MS);
   }
 
   function continueAsMe() {
@@ -242,27 +274,24 @@
 
   function showPick() {
     render(
-      header(
-        "Paso 2 de 2",
-        title("h2", "¿A quién te ha tocado, ", state.me, "?"),
-        "Mira el correo del sorteo y toca a esa persona."),
+      eyebrow(),
+      steps(2),
+      heading("¿A quién te ha ", "tocado", "?"),
+      h("p", { class: "lead" }, "Toca a quien te ha salido en el correo. Nadie más lo verá."),
       tree("pick", state.pick, (name) => { state.pick = name; showPick(); }),
       h("div", { class: "unknown" },
-        h("p", null, "¿No te llegó el correo o no te acuerdas?"),
+        h("p", null, "¿No te ha llegado el correo?"),
         h("button", {
           type: "button",
           class: `person${state.pick === UNKNOWN ? " is-selected" : ""}`,
           "aria-pressed": state.pick === UNKNOWN ? "true" : "false",
           onclick: () => { state.pick = UNKNOWN; showPick(); },
-        }, "No lo sé 🤷")),
-      h("div", { class: "actions" },
-        h("button", { type: "button", class: "link-btn", onclick: () => { state.me = null; scrollTop(); showWho(); } },
-          `← No soy ${state.me}`)));
+        }, "No lo sé")));
 
     if (state.pick === UNKNOWN) {
-      setBar("", "No sé a quién me ha tocado", "Seguir →", () => { scrollTop(); showSetPin(); });
+      setBar("", "No sé a quién me ha tocado", "Seguir", () => { scrollTop(); showSetPin(); });
     } else if (state.pick) {
-      setBar("Me ha tocado", state.pick, "Confirmar", submitKnown, true);
+      setBar("Te ha tocado", state.pick, "Confirmar", submitKnown);
     } else {
       hideBar();
     }
@@ -275,7 +304,10 @@
     try {
       const res = await rpc("ai_submit", { p_code: state.code, p_giver: state.me, p_receiver: state.pick, p_pin: null });
       state.busy = false;
-      await handleSubmitResult(res, () => { refresh().then(showDone, showDone); }, showPick);
+      await handleSubmitResult(res, async () => {
+        await refresh().catch(() => {});
+        showDone();
+      }, showPick);
     } catch (_) {
       state.busy = false;
       showPick();
@@ -289,17 +321,17 @@
         return onOk();
       case "taken":
         onRetry();
-        return toast(`A ${state.pick} ya la ha marcado otra persona. Revisa el correo; si estás seguro, avisa a Diego.`);
+        return toast(`Otra persona ya ha marcado a ${state.pick}. Revisa el correo. Si lo tienes claro, avisa a Diego.`);
       case "already":
         await refresh().catch(() => {});
         scrollTop();
         return showAlready();
       case "self":
         onRetry();
-        return toast("No te puedes regalar a ti mismo 😄");
+        return toast("No puedes elegirte a ti.");
       case "bad_pin":
         onRetry();
-        return toast("El PIN tienen que ser 4 números.");
+        return toast("Tienen que ser 4 números.");
       case "bad_code":
         return showInvalid();
       default:
@@ -311,12 +343,13 @@
   function pinInput(onEnter) {
     const input = h("input", {
       class: "pin",
-      type: "password",
+      type: "text",
       inputmode: "numeric",
       pattern: "[0-9]*",
       maxlength: "4",
       autocomplete: "off",
-      "aria-label": "PIN de 4 números",
+      enterkeyhint: "done",
+      "aria-label": "4 números",
       placeholder: "····",
     });
     input.value = state.pin;
@@ -330,12 +363,13 @@
 
   function showSetPin() {
     hideBar();
+    const button = h("button", { type: "button", class: "btn is-berry is-wide" }, "Guardar");
     const save = async () => {
       if (state.busy) return;
-      if (!/^\d{4}$/.test(state.pin)) return toast("Pon 4 números.");
+      if (!/^\d{4}$/.test(state.pin)) return toast("Tienen que ser 4 números.");
       state.busy = true;
       button.disabled = true;
-      button.textContent = "Un momento…";
+      button.textContent = "Guardando…";
       try {
         const res = await rpc("ai_submit", { p_code: state.code, p_giver: state.me, p_receiver: null, p_pin: state.pin });
         state.busy = false;
@@ -349,19 +383,16 @@
         toast(NETWORK_ERROR);
       }
     };
+    button.addEventListener("click", save);
     const input = pinInput(save);
-    const button = h("button", { type: "button", class: "btn is-berry is-wide", onclick: save }, "Guardar");
     render(
-      header(
-        "Sin problema",
-        title("h2", "Lo descubrimos ", "por descarte", "."),
-        "Cuando hayan contestado todos, la web sabrá a quién te toca y solo te lo enseñará a ti."),
+      eyebrow(),
+      heading("Elige ", "4 números"),
+      h("p", { class: "lead" }, "Cuando hayan contestado todos, vuelve a este link y ponlos para ver a quién te toca."),
       h("div", { class: "panel" },
-        h("p", null, h("strong", null, "Elige 4 números"), " para poder verlo luego. Que no se te olviden."),
         input,
         button,
-        h("div", { class: "actions" },
-          h("button", { type: "button", class: "link-btn", onclick: () => { scrollTop(); showPick(); } }, "← Volver"))));
+        h("div", { class: "actions" }, textButton("← Volver", () => { scrollTop(); showPick(); }))));
     input.focus();
   }
 
@@ -369,55 +400,50 @@
     hideBar();
     scrollTop();
     render(
-      header("Hecho", title("h2", "¡Apuntado, ", state.me, "! 🎁"), "Ya puedes cerrar esto."),
+      eyebrow(),
+      heading("¡Hecho, ", state.me, "!"),
+      h("p", { class: "lead" }, "Ya puedes cerrar la página."),
       progress(),
-      h("div", { class: "panel" },
-        missingList() || h("p", null, "¡Ya ha contestado todo el mundo! 🎉"),
-        missing().length ? h("p", null, "Si ves que alguien tarda, métele prisa en el grupo.") : null),
-      h("div", { class: "actions" },
-        h("button", { type: "button", class: "link-btn", onclick: () => { state.me = null; showWho(); } },
-          "Contestar por otra persona desde este móvil")));
+      h("div", { class: "panel" }, missingList()),
+      h("div", { class: "actions" }, textButton("Contestar por otra persona", changePerson)));
   }
 
   function showAlready() {
     hideBar();
     render(
-      header("Ya está", title("h2", "Tú ya has contestado, ", state.me, "."),
-        "Si te equivocaste al marcar, díselo a Diego."),
+      eyebrow(),
+      heading("Ya has contestado, ", state.me),
+      h("p", { class: "lead" }, "Si te has equivocado, avisa a Diego."),
       progress(),
-      h("div", { class: "panel" }, missingList() || h("p", null, "¡Ya ha contestado todo el mundo! 🎉")),
-      h("div", { class: "actions" },
-        h("button", { type: "button", class: "link-btn", onclick: () => { state.me = null; showWho(); } },
-          `← No soy ${state.me}`)));
+      h("div", { class: "panel" }, missingList()),
+      h("div", { class: "actions" }, textButton(`No soy ${state.me}`, changePerson)));
   }
 
-  function showUnlock(waitingFor) {
-    const go = () => unlock(false);
-    const input = pinInput(go);
-    const button = h("button", { type: "button", class: "btn is-berry is-wide", onclick: go }, "Descubrir");
-    const notMe = h("button", {
-      type: "button",
-      class: "link-btn",
-      onclick: () => { storage(STORE_ME, null); state.me = null; state.pin = ""; showWho(); },
-    }, `← No soy ${state.me}`);
-
+  function showUnlock(isWaiting) {
     hideBar();
-    if (waitingFor) {
+    if (isWaiting) {
       render(
-        header("Casi", title("h2", "Todavía ", "falta gente", "."),
-          "En cuanto contesten, vuelve a este link y verás a quién te toca."),
+        eyebrow(),
+        heading("Aún falta ", "gente"),
+        h("p", { class: "lead" }, "Vuelve a este link cuando hayan contestado todos y pon tus 4 números."),
         progress(),
         h("div", { class: "panel" }, missingList()),
         h("div", { class: "actions" },
-          h("button", { type: "button", class: "btn is-ghost", onclick: () => unlock(true) }, "Probar otra vez"),
-          notMe));
+          h("button", { type: "button", class: "btn is-ghost", onclick: () => unlock(true) }, "Volver a comprobar"),
+          textButton(`No soy ${state.me}`, changePerson)));
       return;
     }
 
+    const go = () => unlock(false);
+    const input = pinInput(go);
     render(
-      header("Tu resultado", title("h2", "Hola de nuevo, ", state.me, "."),
-        "Pon tus 4 números para ver a quién te toca."),
-      h("div", { class: "panel" }, input, button, h("div", { class: "actions" }, notMe)));
+      eyebrow(),
+      heading("Hola, ", state.me),
+      h("p", { class: "lead" }, "Pon tus 4 números para ver a quién te toca."),
+      h("div", { class: "panel" },
+        input,
+        h("button", { type: "button", class: "btn is-berry is-wide", onclick: go }, "Ver a quién me toca"),
+        h("div", { class: "actions" }, textButton(`No soy ${state.me}`, changePerson))));
     input.focus();
   }
 
@@ -425,7 +451,7 @@
     if (state.busy) return;
     if (!/^\d{4}$/.test(state.pin)) {
       if (silentPin) return showUnlock();
-      return toast("Pon tus 4 números.");
+      return toast("Tienen que ser 4 números.");
     }
     state.busy = true;
     try {
@@ -441,15 +467,15 @@
         case "bad_pin":
           state.pin = "";
           showUnlock();
-          return toast(res.left > 0
-            ? `Esos números no son. Te quedan ${res.left} intentos.`
-            : "Esos números no son. Ya no quedan intentos: avisa a Diego.");
+          if (res.left > 1) return toast(`Esos números no son. Te quedan ${res.left} intentos.`);
+          if (res.left === 1) return toast("Esos números no son. Te queda 1 intento.");
+          return toast("Esos números no son. No quedan intentos: avisa a Diego.");
         case "locked":
           showUnlock();
           return toast("Demasiados intentos. Avisa a Diego.");
         case "conflict":
           showUnlock();
-          return toast("Algo no cuadra: parece que alguien marcó a la persona equivocada. Avisa a Diego.");
+          return toast("Algo no cuadra: alguien ha marcado a la persona equivocada. Avisa a Diego.");
         case "not_waiting":
           storage(STORE_ME, null);
           await refresh().catch(() => {});
@@ -471,13 +497,13 @@
     hideBar();
     scrollTop();
     render(
-      header("Tu amigo invisible", title("h2", "Te ha tocado ", "regalar a…")),
+      eyebrow(),
+      heading("Te ha tocado ", "regalar a…"),
       h("div", { class: "reveal" },
         h("div", { class: "reveal-card" },
           h("small", null, "Shhh 🤫"),
           h("span", { class: "reveal-name" }, target)),
-        h("p", { class: "lead", style: "margin: 1.5rem auto 0" },
-          "No se lo digas a nadie. Haz una captura si quieres y… ¡a comprar! 🎁")));
+        h("p", { class: "lead reveal-note" }, "No se lo digas a nadie.")));
   }
 
   // ---------- Start ----------
@@ -494,8 +520,12 @@
         return showInvalid();
       }
     } catch (_) {
-      render(header("Amigo invisible", title("h1", "No hay ", "conexión", "."), NETWORK_ERROR),
-        h("div", { class: "actions" }, h("button", { type: "button", class: "btn", onclick: () => location.reload() }, "Reintentar")));
+      render(
+        eyebrow(),
+        heading("Sin ", "conexión"),
+        h("p", { class: "lead" }, NETWORK_ERROR),
+        h("div", { class: "actions" },
+          h("button", { type: "button", class: "btn", onclick: () => location.reload() }, "Reintentar")));
       return;
     }
 
